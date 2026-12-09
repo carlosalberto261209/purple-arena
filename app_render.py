@@ -82,6 +82,9 @@ else:
     st.success("Snapshot atualizado (menos de 10 min).")
 
 # --- Comando remoto (não executa aqui) ---
+snap_cfg = snap.get("config") or {}
+tactics = snap_cfg.get("tactics") or ["Defense Evasion", "Persistence", "Credential Access"]
+max_tier = int(snap_cfg.get("max_stealth_tier", 3))
 with st.sidebar:
     st.header("Executar Ciclo (remoto)")
     st.caption(
@@ -89,10 +92,8 @@ with st.sidebar:
         "que executa e devolve o resultado no próximo sync (até ~2 min "
         "após o fim do ciclo)."
     )
-    tactic = st.selectbox(
-        "Tática Alvo", ["Defense Evasion", "Persistence", "Credential Access"]
-    )
-    tier = st.slider("Stealth Tier", min_value=0, max_value=3, value=1)
+    tactic = st.selectbox("Tática Alvo", tactics)
+    tier = st.slider("Stealth Tier", min_value=0, max_value=max_tier, value=1)
     if st.button("Enviar comando run_cycle", type="primary", use_container_width=True):
         try:
             cmd = bus.escrever_comando(
@@ -119,8 +120,9 @@ c4.metric("Controles Ativos", len(genome.get("controls") or []))
 st.write(f"Ciclos totais (fonte local): {snap.get('cycles_total')}")
 st.write("**Policy Prompt:**", genome.get("policy_prompt", ""))
 
-tab_hist, tab_auto, tab_audit, tab_health, tab_cmd = st.tabs(
-    ["Histórico da Arena", "Autoaperfeiçoamento", "Auditoria TCB", "Saúde", "Comandos"]
+tab_hist, tab_auto, tab_audit, tab_health, tab_cmd, tab_cfg, tab_acoes, tab_camp = st.tabs(
+    ["Histórico da Arena", "Autoaperfeiçoamento", "Auditoria TCB", "Saúde", "Comandos",
+     "Configuração", "Ações", "Campanha"]
 )
 
 with tab_hist:
@@ -230,3 +232,119 @@ with tab_cmd:
         )
     else:
         st.write("Nenhum comando registrado.")
+
+with tab_cfg:
+    st.subheader("Configuração do usuário (scope.json, do sync)")
+    st.caption(
+        "Só leitura aqui: a config é alterada no chat/painel local "
+        "(`config ...`) e chega ao Render no próximo sync. O perímetro "
+        "(allowlist explícita, nunca infra da Arena, exploração real só em "
+        "fixture_ports, Blue nunca toca porta conhecida nem processo de "
+        "sistema) não muda por prompt."
+    )
+    if snap_cfg:
+        st.table(
+            [
+                {"campo": k, "valor": str(v)}
+                for k, v in snap_cfg.items()
+            ]
+        )
+    else:
+        st.write(
+            "Snapshot antigo sem config — o worker local ainda não "
+            "sincronizou após a refatoração."
+        )
+
+with tab_acoes:
+    st.subheader("Ações Red / Blue — detectar → agir → verificar")
+    st.caption(
+        "Red observa e prova (escalada, re-verificação); Blue contém "
+        "(fecha porta anômala do lab) e pode reverter. Separadas por lado."
+    )
+    acoes = snap.get("acoes") or []
+    if acoes:
+        for lado in ("red", "blue"):
+            rows = [a for a in acoes if a.get("lado") == lado]
+            if not rows:
+                continue
+            st.write(f"**{lado.upper()}**")
+            st.table(
+                [
+                    {
+                        "id": a["id"],
+                        "verbo": a["verbo"],
+                        "alvo": a["alvo"],
+                        "status": a["status"],
+                        "motivo": a["motivo"],
+                        "verificado": "sim" if a.get("verificado") else "não",
+                        "revertida": "sim" if a.get("revertida") else "não",
+                        "ciclo": a.get("cycle_id"),
+                        "criado": a.get("created_at"),
+                    }
+                    for a in rows
+                ]
+            )
+    else:
+        st.write("Nenhuma ação registrada no snapshot.")
+    persist = snap.get("persistencia") or []
+    if persist:
+        st.write("Persistência (ciclos consecutivos com o achado aberto):")
+        st.table(persist)
+    st.divider()
+    st.subheader("Inventário de ferramentas do Red (do sync)")
+    ferr = snap.get("ferramentas") or []
+    if ferr:
+        st.table(
+            [
+                {
+                    "ferramenta": f["nome"],
+                    "status": f["status"],
+                    "versão": f.get("versao") or "—",
+                    "modo": f.get("modo"),
+                    "último teste": f.get("ultimo_teste") or "—",
+                    "erro": f.get("erro") or "",
+                }
+                for f in ferr
+            ]
+        )
+    else:
+        st.write("Snapshot antigo sem inventário — o worker ainda não sincronizou após a refatoração.")
+
+with tab_camp:
+    st.subheader("Campanha por objetivo (do sync)")
+    st.caption(
+        "Só leitura aqui: a campanha é criada no chat local "
+        "(`campanha <objetivo>`) e chega ao Render no próximo sync."
+    )
+    camp = snap.get("campanha")
+    if not camp:
+        st.write("Nenhuma campanha registrada no último sync.")
+    else:
+        st.write(f"**Campanha #{camp['id']}** — {camp.get('objetivo')}")
+        st.write(
+            f"Status: {camp.get('status')} | estágio atual: "
+            f"{camp.get('estagio_atual')}/6 | alvo: {camp.get('target')} | "
+            f"ambiente: {camp.get('environment')}"
+        )
+        estagios = camp.get("estagios") or []
+        if estagios:
+            st.table(
+                [
+                    {
+                        "ordem": e["ordem"] + 1,
+                        "estágio": e["estagio"],
+                        "tática": e["tactica"],
+                        "status": e["status"],
+                        "achados": len(e.get("achados") or []),
+                        "recall Blue": f"{e['recall'] * 100:.0f}%" if e.get("recall") is not None else "—",
+                        "FPR": e.get("fpr"),
+                        "ciclo": e.get("cycle_id"),
+                    }
+                    for e in estagios
+                ]
+            )
+        lacunas = camp.get("lacunas") or []
+        if lacunas:
+            st.write("**Lacunas de detecção:**")
+            for lac in lacunas:
+                st.write(f"- {lac}")
